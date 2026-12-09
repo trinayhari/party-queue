@@ -189,6 +189,15 @@ for (let loop = 1; loop <= LOOPS; loop++) {
   ok(phones.Ana.state!.nowPlaying?.id !== np, 'enough skip votes skip the song');
   ok((await call('POST', `/p/${code}/vote`, tokens.Ana, { kind: 'like' })).status === 200, 'guest can like');
 
+  // ---- host ends the party ----
+  ok((await call('POST', `/p/${code}/host/close`, tokens.Ana, {})).status === 403, 'guest cannot end the party');
+  ok((await call('POST', `/p/${code}/host/close`, hostToken, {})).status === 200, 'host can end the party');
+  await settle();
+  ok(Object.values(phones).every((p) => (p.state as any).closedAt && !p.state!.nowPlaying && p.state!.upNext.length === 0), 'every phone sees the party ended');
+  ok((await call('POST', `/p/${code}/queue`, tokens.Ben, { songId: pool[90].id })).status === 410, 'adds after the end are refused');
+  ok((await call('POST', `/p/${code}/join`, '', { name: 'Late' })).status === 410, 'late joiners are told it ended');
+  ok((await call('GET', `/p/${code}`)).data.closed === true, 'share link reports the party closed');
+
   // ---- a guest token from one party is useless in another ----
   const other = await call('POST', '/parties', '', { partyName: 'Other', name: 'Zed' });
   ok((await call('POST', `/p/${other.data.code}/host/skip`, hostToken, {})).status === 401, 'host token does not carry over to another party');

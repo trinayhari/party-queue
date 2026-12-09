@@ -124,3 +124,24 @@ test('skip needs 40% of the room, at least 2', () => {
   p.vote(guests[4], 'skip', 10);
   assert.equal(p.s.playing, null);
 });
+
+test('host closes the party: music stops, queue clears, every later write is refused', () => {
+  const svc = new QueueService(false);
+  const { code } = svc.createParty('P', 'Host');
+  const party = svc.party(code);
+  const host = Object.values(party.s.guests)[0];
+  const a = svc.exec(code, 'join', null, null, (p) => p.join('A'));
+  svc.exec(code, 'add', null, a, (p) => p.add(a, 2));
+  party.s.autopilot = false;
+  svc.exec(code, 'next', null, host, (p) => p.next(false)); // A's song is playing
+  a.lastAddAt = 0;
+  svc.exec(code, 'add', null, a, (p) => p.add(a, 5)); // and one waiting
+  svc.exec(code, 'close', null, host, (p) => p.close());
+  assert.ok(party.s.closedAt);
+  assert.equal(party.s.playing, null);
+  assert.equal(party.s.queue.length, 0);
+  assert.throws(() => svc.exec(code, 'add', null, a, (p) => p.add(a, 3)), /ended/);
+  assert.throws(() => svc.exec(code, 'join', null, null, (p) => p.join('B')), /ended/);
+  assert.equal(party.tick(), false, 'the player clock stays stopped');
+  assert.equal(party.snapshot(a, new Set()).recap?.songsPlayed, 1);
+});

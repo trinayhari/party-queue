@@ -80,6 +80,7 @@ export class QueueService {
   exec<T>(code: string, op: string, opId: string | null, actor: Guest | null, fn: (party: Party) => T): T {
     const room = this.get(code);
     if (opId && room.ops.has(opId)) return room.ops.get(opId) as T; // retry of a committed op
+    if (room.party.s.closedAt && op !== 'tick') throw new HttpError(410, 'The host ended this party.');
     const result = fn(room.party);
     if (result === NO_CHANGE) return result;
     if (opId) {

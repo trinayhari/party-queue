@@ -115,7 +115,7 @@ function StartParty() {
 
 function Join({ code, onJoined }: { code: string; onJoined: (t: string) => void }) {
   const [name, setName] = useState(localStorage.getItem('aux:name') ?? '');
-  const [party, setParty] = useState<{ name: string } | null>(null);
+  const [party, setParty] = useState<{ name: string; closed: boolean } | null>(null);
   const [err, setErr] = useState('');
   useEffect(() => {
     fetch(`/api/p/${code}`)
@@ -125,6 +125,12 @@ function Join({ code, onJoined }: { code: string; onJoined: (t: string) => void 
   return (
     <main className="center">
       <h1 className="big">aux</h1>
+      {party?.closed ? (
+        <p className="muted">
+          <b>{party.name}</b> has ended. <a href="/">Start your own party</a>.
+        </p>
+      ) : (
+      <>
       <p className="muted">{party ? <>You’re invited to <b>{party.name}</b>. Pick a name and add songs.</> : 'Loading…'}</p>
       <form
         className="join"
@@ -143,6 +149,8 @@ function Join({ code, onJoined }: { code: string; onJoined: (t: string) => void 
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" maxLength={24} autoFocus />
         <button type="submit" className="primary">Join</button>
       </form>
+      </>
+      )}
       {err && <p className="err">{err}</p>}
     </main>
   );
@@ -234,6 +242,7 @@ function PartyPage({ code }: { code: string }) {
   if (!state) return <main className="center muted">Connecting…</main>;
   const isHost = state.host;
   const base = `/api/p/${code}`;
+  if (state.closedAt) return <Recap state={state} />;
 
   return (
     <main>
@@ -269,6 +278,58 @@ function PartyPage({ code }: { code: string }) {
 
       {share && <ShareSheet code={code} name={state.name} onClose={() => setShare(false)} />}
       {toast && <div className={`toast ${toast.bad ? 'bad' : ''}`}>{toast.text}</div>}
+    </main>
+  );
+}
+
+// ---------------- party over ----------------
+
+function Recap({ state }: { state: Snapshot }) {
+  const r = state.recap!;
+  return (
+    <main className="center">
+      <div className="label">Party’s over</div>
+      <h1 className="big">{state.name}</h1>
+      <p className="muted">
+        {state.host ? 'You ended the party.' : 'The host ended the party.'} Thanks for the tunes.
+      </p>
+      <section className="now recap">
+        <div className="stats">
+          <div><b>{r.songsPlayed}</b><span>songs played</span></div>
+          <div><b>{r.minutes}</b><span>minutes of music</span></div>
+          <div><b>{r.people}</b><span>people</span></div>
+        </div>
+        {r.topDjs.length > 0 && (
+          <>
+            <h3>Top DJs</h3>
+            <ul>
+              {r.topDjs.map((d, i) => (
+                <li key={d.name}>
+                  <span className="pos">{i + 1}</span>
+                  <div className="grow">{d.name}</div>
+                  <span className="time">{d.songs} songs</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </section>
+      {state.history.length > 0 && (
+        <>
+          <h3>Last played</h3>
+          <ul className="history">
+            {state.history.slice(0, 5).map((h) => (
+              <li key={h.id}>
+                <div className="grow">
+                  <div className="title">{h.song.title}</div>
+                  <div className="artist">{h.song.artist} · {h.by}</div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      <p><a className="button primary" href="/">Start a new party</a></p>
     </main>
   );
 }
@@ -554,6 +615,15 @@ function HostSettings({ state, base, token, act }: { state: Snapshot; base: stri
       <label>
         <input type="checkbox" checked={state.autopilot} onChange={(e) => act(() => api(`${base}/host/autopilot`, token, { body: { on: e.target.checked } }))} /> Autopilot
       </label>
+      <button
+        className="small warn end"
+        onClick={() => {
+          if (confirm(`End ${state.name} for everyone? The music stops and the queue is cleared.`))
+            act(() => api(`${base}/host/close`, token, { body: {} }));
+        }}
+      >
+        End party
+      </button>
     </section>
   );
 }

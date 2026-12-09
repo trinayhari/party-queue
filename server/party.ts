@@ -50,11 +50,13 @@ export interface PartyState {
   history: { item: QueueItem; endedAt: number; skipped: boolean }[];
   clean: boolean;
   autopilot: boolean;
+  /** Set when the host ends the party: everything becomes read-only. */
+  closedAt?: number;
 }
 
 export class HttpError extends Error {
   constructor(
-    public status: 400 | 401 | 403 | 404 | 409 | 429,
+    public status: 400 | 401 | 403 | 404 | 409 | 410 | 429,
     message: string,
   ) {
     super(message);
@@ -219,6 +221,7 @@ export class Party {
 
   /** Called on a timer by the service. Returns true if it changed anything. */
   tick(): boolean {
+    if (this.s.closedAt) return false;
     const p = this.s.playing;
     if (!p) {
       if (this.s.queue.length || this.s.autopilot) {
@@ -309,6 +312,15 @@ export class Party {
     if (clean) this.s.queue = this.s.queue.filter((q) => !byId.get(q.songId)?.explicit);
   }
 
+  /** Host ends the party: the music stops, the queue clears, and every phone shows the wrap-up. */
+  close() {
+    const p = this.s.playing;
+    if (p) this.s.history.unshift({ item: p.item, endedAt: Date.now(), skipped: false });
+    this.s.playing = null;
+    this.s.queue = [];
+    this.s.closedAt = Date.now();
+  }
+
   setAutopilot(on: boolean) {
     this.s.autopilot = on;
   }
@@ -340,6 +352,20 @@ export class Party {
       code: this.s.code,
       name: this.s.name,
       version: this.s.version,
+      closedAt: this.s.closedAt ?? null,
+      // The wrap-up shown when the party ends.
+      recap: this.s.closedAt
+        ? {
+            songsPlayed: this.s.history.length,
+            minutes: Math.round(this.s.history.reduce((a, h) => a + (byId.get(h.item.songId)?.durationS ?? 0), 0) / 60),
+            people: Object.keys(this.s.guests).length,
+            topDjs: Object.values(this.s.guests)
+              .map((g) => ({ name: g.name, songs: this.s.history.filter((h) => h.item.guestId === g.id).length }))
+              .filter((d) => d.songs > 0)
+              .sort((a, b) => b.songs - a.songs)
+              .slice(0, 3),
+          }
+        : null,
       serverNow: Date.now(),
       speed: SPEED,
       nowPlaying: p

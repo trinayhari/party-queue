@@ -116,3 +116,11 @@ li.drop-below { box-shadow: inset 0 -2px 0 var(--accent); }
 .sheet-body img { width: 220px; height: 220px; border-radius: 10px; background: #fff; margin: 0.5rem 0; }
 .sheet-body .row { justify-content: center; }
 .tabs button { padding: 0.6rem 0.4rem; min-width: 0; }
+.host-panel .end { margin-left: auto; }
+.recap { margin-top: 1rem; }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; text-align: center; }
+.stats b { display: block; font-size: 1.8rem; }
+.stats span { color: var(--muted); font-size: 0.8rem; }
+a { color: #b4a9ff; }
+a.button { display: inline-block; padding: 0.7rem 1.2rem; border-radius: 8px; text-decoration: none; margin-top: 1rem; }
+a.button.primary { background: var(--accent); color: #fff; }

@@ -47,7 +47,7 @@ app.post('/api/parties', async (c) => {
 
 app.get('/api/p/:code', (c) => {
   const p = svc.party(code(c));
-  return c.json({ code: p.s.code, name: p.s.name });
+  return c.json({ code: p.s.code, name: p.s.name, closed: !!p.s.closedAt });
 });
 
 app.post('/api/p/:code/join', async (c) => {
@@ -113,6 +113,11 @@ app.post('/api/p/:code/host/autopilot', async (c) => {
   const g = needHost(c);
   const { on, opId } = await body<{ on: boolean }>(c);
   svc.exec(code(c), 'autopilot', opId, g, (p) => p.setAutopilot(!!on));
+  return c.json({ ok: true });
+});
+app.post('/api/p/:code/host/close', async (c) => {
+  const g = needHost(c);
+  svc.exec(code(c), 'close', (await body(c)).opId, g, (p) => p.close());
   return c.json({ ok: true });
 });
 app.post('/api/p/:code/host/block/:guestId', async (c) => {

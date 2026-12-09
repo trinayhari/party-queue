@@ -19,6 +19,8 @@ Must-haves:
 
 **Reordering, Spotify-style.** Drag the ⠿ handle (pointer events, so it works with touch). The host can move anything anywhere; it gets a "host pick" tag and new requests don't jump ahead of host picks at the top. A guest can drag **their own** songs, but only among the spots their songs already hold, so reordering never lets someone jump the line. The move shows instantly and the server's next snapshot confirms it.
 
+**End party.** The host's End party button (with a confirm) stops the music, clears the queue and makes the party read-only: every phone flips to a wrap-up (songs played, minutes of music, people, top DJs, last songs), later adds and joins get a clear "the host ended this party", and the share link says it's over. The data is kept, not deleted.
+
 **People panel** for everyone: who's in the party, who's here right now, the host, whose song is playing, how many songs each person has waiting and how much airtime they've had. The host also gets block/unblock there.
 
 **Concurrent writes (QueueService).** Every change goes through one service per party that runs each command start to finish with nothing interleaved (validate → mutate → version++ → persist → publish). Writes carry an `opId` so retries are idempotent, moves are "X after Y" rather than by index, state is persisted (op log + atomic snapshot) before the reply, and every snapshot is versioned so phones never step back to older state. Unit test: 30 simultaneous adds, each retried once → exactly 30 songs, 30 versions.
