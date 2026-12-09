@@ -50,6 +50,18 @@ What I think actually goes wrong at a 30-person party, and what I did about it:
 - **Getting people in** → Share opens a QR code and copy/share-sheet link with the laptop's LAN address (even when the host opened it on localhost).
 - Each guest sees **when their song plays** ("in 4:12"), and their own songs are highlighted.
 
+## How I tested it
+
+- `npm test`: 9 unit tests on fairness, reordering permissions, stale moves, caps/dupes, clean mode, skip votes, and the service (30 simultaneous adds each retried → exactly 30 songs, 30 versions).
+- `npm run e2e` (`LOOPS=n` to repeat): 44 checks per loop against the running server with every guest holding a live SSE stream, covering each requirement end to end: create/share/join, everyone on the same version and same up-next, fairness, cap, cooldown, dupes, permissions, guest and host reorder, host remove/skip, stale move refused, idempotent retry, 30 people adding at once, skip votes, tokens not crossing parties.
+- `npm run simulate`: 30 guests + a flooder, watchable in the browser.
+- Dogfooding as host and guests in separate browsers, including over the LAN address. Bugs that found:
+  - **Joining over plain http failed** (`crypto.randomUUID is not a function`): phones open the party over `http://192.168.x.x`, which isn't a secure context. Fixed with a `getRandomValues` fallback; Copy link got a non-https fallback too.
+  - Phones stopped updating after a server restart (EventSource gives up on a 502): own reconnect + watchdog.
+  - A lone guest could never vote-skip (threshold was 2 with 1 person there): now capped at the number of people present.
+  - Adding a song bounced you to Up next, which is annoying when adding several: you now stay on Add.
+  - Fairness ignored the song currently playing, letting its owner's next song cut ahead.
+
 ## What I cut and why
 
 - **Real accounts / anti-sybil.** Someone can clear storage and rejoin under a new name to get a fresh turn. For a house party, the host seeing the guest list and blocking someone is enough; device fingerprinting isn't worth it.

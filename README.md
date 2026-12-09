@@ -12,7 +12,8 @@ Node 22+.
 
 Open http://localhost:5173, start a party, then hit **Share** for the link and QR code.
 
-    npm test                  # fairness and limits
+    npm test                  # unit tests: fairness, reordering, limits, the service
+    npm run e2e               # 44 end-to-end requirement checks against the running server (LOOPS=n)
     npm run simulate          # 30 live guests + a flooder in a new party
     CODE=AB12CD npm run simulate   # ...or fill the party you have open
     npm run typecheck

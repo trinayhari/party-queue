@@ -263,7 +263,7 @@ function PartyPage({ code }: { code: string }) {
         </button>
       </nav>
 
-      {tab === 'add' && <AddSongs base={base} token={token} state={state} act={act} onAdded={() => setTab('queue')} />}
+      {tab === 'add' && <AddSongs base={base} token={token} state={state} act={act} onAdded={() => {}} />}
       {tab === 'queue' && <Queue state={state} setState={setState} base={base} token={token} act={act} />}
       {tab === 'people' && <People state={state} base={base} token={token} act={act} />}
 

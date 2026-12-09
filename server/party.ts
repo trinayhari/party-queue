@@ -270,8 +270,10 @@ export class Party {
     return { id: randomUUID(), songId: best.id, guestId: null, addedAt: Date.now(), hostPlaced: false };
   }
 
+  /** 40% of the people here, at least 2, but never more than are here (a lone guest can still skip). */
   skipThreshold(onlineCount: number) {
-    return Math.max(2, Math.ceil(Math.max(1, onlineCount) * 0.4));
+    const n = Math.max(1, onlineCount);
+    return Math.min(n, Math.max(2, Math.ceil(n * 0.4)));
   }
 
   vote(guest: Guest, kind: 'skip' | 'like', onlineCount: number) {

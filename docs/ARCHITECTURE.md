@@ -1,6 +1,16 @@
 # Architecture
 
-![System and QueueService](architecture.jpg)
+Drawn with [Diagrammar](https://github.com/trinayhari/diagrammar) from the `.dg` sources in [diagrams/](diagrams/) (`npx diagrammar render docs/diagrams/system.dg -o docs/diagrams/system.png`).
+
+## System
+
+![System](diagrams/system.png)
+
+## One write through the QueueService
+
+![Write path](diagrams/write-path.png)
+
+<details><summary>Same thing as Mermaid</summary>
 
 ```mermaid
 flowchart LR
@@ -19,6 +29,8 @@ flowchart LR
   S5 -- "latest snapshot, at most 5/s" --> SSE[SSE /events]
   SSE -- live state --> Web
 ```
+
+</details>
 
 ## Why writes don't get lost
 
