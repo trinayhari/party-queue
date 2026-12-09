@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import type { Snapshot } from '../../server/party';
 
@@ -54,15 +54,46 @@ function useParty(token: string) {
   const [offset, setOffset] = useState(0);
   const [live, setLive] = useState(false);
   useEffect(() => {
-    const es = new EventSource(`/api/events?t=${encodeURIComponent(token)}&h=${encodeURIComponent(hostToken)}`);
-    es.addEventListener('state', (e) => {
-      const s = JSON.parse((e as MessageEvent).data) as Snapshot;
-      setOffset(Date.now() - s.serverNow);
-      setState(s);
-      setLive(true);
-    });
-    es.onerror = () => setLive(false);
-    return () => es.close();
+    // EventSource gives up for good on a non-200 (a 502 while the server restarts), and a
+    // half-dead phone connection can hang silently. So: reconnect ourselves, and treat
+    // 25s without a message (server pings every 10s) as dead.
+    let es: EventSource | null = null;
+    let lastMsg = Date.now();
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let closed = false;
+    const open = () => {
+      es?.close();
+      lastMsg = Date.now();
+      es = new EventSource(`/api/events?t=${encodeURIComponent(token)}&h=${encodeURIComponent(hostToken)}`);
+      es.addEventListener('ping', () => (lastMsg = Date.now()));
+      es.addEventListener('state', (e) => {
+        lastMsg = Date.now();
+        const s = JSON.parse((e as MessageEvent).data) as Snapshot;
+        setOffset(Date.now() - s.serverNow);
+        setState(s);
+        setLive(true);
+      });
+      es.onerror = () => {
+        setLive(false);
+        if (es?.readyState === EventSource.CLOSED && !closed) {
+          clearTimeout(retry);
+          retry = setTimeout(open, 1500);
+        }
+      };
+    };
+    open();
+    const watchdog = setInterval(() => {
+      if (Date.now() - lastMsg > 25000) open();
+    }, 5000);
+    const onVisible = () => document.visibilityState === 'visible' && Date.now() - lastMsg > 5000 && open();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      closed = true;
+      es?.close();
+      clearTimeout(retry);
+      clearInterval(watchdog);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [token]);
   return { state, offset, live };
 }
@@ -330,9 +361,16 @@ function AddSongs({ token, state, act, onAdded }: { token: string; state: Snapsh
 }
 
 function HostPanel({ state, act }: { state: Snapshot; act: Act }) {
-  const joinUrl = useMemo(() => `${location.protocol}//${location.host}/`, []);
+  const [joinUrl, setJoinUrl] = useState(`${location.protocol}//${location.host}/`);
   const [qr, setQr] = useState('');
   const [open, setOpen] = useState(true);
+  useEffect(() => {
+    if (!['localhost', '127.0.0.1'].includes(location.hostname)) return;
+    fetch('/api/info')
+      .then((r) => r.json())
+      .then((d) => d.lanHost && setJoinUrl(`${location.protocol}//${d.lanHost}:${location.port}/`))
+      .catch(() => {});
+  }, []);
   useEffect(() => {
     QRCode.toDataURL(joinUrl, { margin: 1, width: 240 }).then(setQr);
   }, [joinUrl]);

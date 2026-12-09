@@ -102,7 +102,7 @@ app.get('/api/events', (c) => {
       if (dirty) {
         dirty = false;
         await stream.writeSSE({ event: 'state', data: JSON.stringify(party.snapshot({ guest: party.guestByToken(guest?.token), host })) });
-      } else if (Date.now() - lastBeat > 15000) {
+      } else if (Date.now() - lastBeat > 10000) {
         lastBeat = Date.now();
         await stream.writeSSE({ event: 'ping', data: '' });
       }
@@ -111,11 +111,15 @@ app.get('/api/events', (c) => {
   });
 });
 
+const lan = Object.values(networkInterfaces())
+  .flat()
+  .find((i) => i && i.family === 'IPv4' && !i.internal)?.address;
+
+// The host usually opens the app on localhost; the QR code has to point phones at the LAN address.
+app.get('/api/info', (c) => c.json({ lanHost: lan ?? null }));
+
 const port = Number(process.env.PORT ?? 4000);
 serve({ fetch: app.fetch, port }, () => {
-  const lan = Object.values(networkInterfaces())
-    .flat()
-    .find((i) => i && i.family === 'IPv4' && !i.internal)?.address;
   console.log(`api listening on :${port}`);
   console.log(`host link: http://${lan ?? 'localhost'}:5173/?host=${party.hostToken}`);
 });

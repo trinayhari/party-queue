@@ -46,7 +46,7 @@ interface State {
   autopilot: boolean;
 }
 
-const STATE_FILE = new URL('../data/party-state.json', import.meta.url);
+const STATE_FILE = process.env.PARTY_STATE ?? new URL('../data/party-state.json', import.meta.url);
 
 export class HttpError extends Error {
   constructor(
@@ -70,10 +70,7 @@ export class Party {
     this.s = existsSync(STATE_FILE)
       ? JSON.parse(readFileSync(STATE_FILE, 'utf8'))
       : { guests: {}, queue: [], playing: null, history: [], clean: false, autopilot: true };
-    if (this.s.playing && !this.s.playing.paused) {
-      // Resume where the song was rather than replaying time that passed while down.
-      this.s.playing.startedAt = Date.now();
-    }
+    // A restart mid-song picks up where the wall clock says the song is (startedAt is persisted).
     setInterval(() => this.tick(), 250).unref();
   }
 
@@ -265,7 +262,7 @@ export class Party {
       this.s.history.slice(0, 10).map((h) => byId.get(h.item.songId)!.genre),
     );
     const pool = catalog.filter(
-      (s) => !s.filler && !s.tooLong && !(this.s.clean && s.explicit) && !playedRecently.has(s.workKey),
+      (s) => !s.filler && !s.tooLong && !/\b(live|jam|remaster)/i.test(s.title) && !(this.s.clean && s.explicit) && !playedRecently.has(s.workKey),
     );
     if (!pool.length) return null;
     const scored = pool
