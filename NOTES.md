@@ -2,11 +2,11 @@
 
 ## What I built
 
-**aux**, a shared party queue. The host runs it on a laptop on the party wifi, guests scan a QR code and join with just a name.
+**aux**, a shared party queue. Whoever creates a party is its **host** and gets a share link (`/p/CODE`, plus a QR code). Guests open the link, type a name, and add songs. Architecture and the write-safety design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 Must-haves:
 
-1. **Join from a phone, no accounts.** Name only. The server issues a random guest token kept in `localStorage`, so a refresh keeps your identity and your songs.
+1. **Join from a phone, no accounts.** Open the share link, type a name. The server issues a random token per party kept in `localStorage`, so a refresh keeps your identity and your songs.
 2. **Same now-playing and up-next for everyone, live.** One server-side source of truth (the player is a server timer), pushed over Server-Sent Events. Phones get the full snapshot on every change and draw the progress bar locally from `elapsed + serverNow`, so nothing polls.
 3. **Fair.** Fairness is by **airtime**, not by turns: each guest's waiting songs are ordered by how many seconds of their music will have played when that song starts. Lowest goes first.
    - A newcomer's first song goes ahead of someone's 3rd.
@@ -14,7 +14,14 @@ Must-haves:
    - The song playing now already counts against its owner.
    - Skipped songs still cost what played (min 60s), so getting skipped isn't free.
    - Max **3 songs waiting** per person, and a **4s cooldown** between adds.
-4. **Host can skip and remove** (plus pause/resume and pin a song to play next). Host access is a token printed in the server log as a link; it's stored on the host's device and stripped from the URL.
+   - New songs are *inserted* at their fair spot in an explicit up-next list (not appended), so the list people see is the order that plays.
+4. **Host can skip and remove**, plus pause/resume, "play next", and drag any song anywhere. The host is whoever created the party; their token is the only one with the host role.
+
+**Reordering, Spotify-style.** Drag the ⠿ handle (pointer events, so it works with touch). The host can move anything anywhere; it gets a "host pick" tag and new requests don't jump ahead of host picks at the top. A guest can drag **their own** songs, but only among the spots their songs already hold, so reordering never lets someone jump the line. The move shows instantly and the server's next snapshot confirms it.
+
+**People panel** for everyone: who's in the party, who's here right now, the host, whose song is playing, how many songs each person has waiting and how much airtime they've had. The host also gets block/unblock there.
+
+**Concurrent writes (QueueService).** Every change goes through one service per party that runs each command start to finish with nothing interleaved (validate → mutate → version++ → persist → publish). Writes carry an `opId` so retries are idempotent, moves are "X after Y" rather than by index, state is persisted (op log + atomic snapshot) before the reply, and every snapshot is versioned so phones never step back to older state. Unit test: 30 simultaneous adds, each retried once → exactly 30 songs, 30 versions.
 
 ## Making it work for a real party of 30
 
@@ -30,7 +37,7 @@ What I think actually goes wrong at a 30-person party, and what I did about it:
 - **Kids or parents around** → host **clean mode**: explicit songs are dropped from the queue and can't be added.
 - **Dead air** when the queue runs dry → **autopilot** picks a song close to the recent energy level and genres (never a skit, live cut, or recent repeat). Autopilot songs never jump ahead of a real request.
 - **Party wifi is flaky** → phones reconnect on their own. `EventSource` gives up permanently on a non-200 (e.g. a 502 while the server restarts), and I hit exactly that in testing, so the client reconnects itself, has a 25s watchdog on top of 10s server pings, and reconnects when the phone wakes from the lock screen.
-- **The laptop restarts** → party state is saved to `data/party-state.json` and reloaded; the current song resumes where the clock says it is.
+- **The laptop restarts** → each party is saved to `data/parties/CODE.json` (with an op log beside it) before any write is acknowledged, and reloaded on start; the current song resumes where the clock says it is.
 - **30 phones hammering it** → updates are coalesced to at most ~5 pushes/sec per phone. `npm run simulate` runs 30 guests with live connections and a flooder against the real server:
 
   ```
@@ -40,7 +47,7 @@ What I think actually goes wrong at a 30-person party, and what I did about it:
   Queue length 28; Flooder's songs sit at positions 26, 27, 28
   ```
 
-- **Getting people in** → the host panel shows a QR code with the laptop's LAN address (even when the host opened it on localhost) and the guest list with who's online, airtime played, and songs waiting.
+- **Getting people in** → Share opens a QR code and copy/share-sheet link with the laptop's LAN address (even when the host opened it on localhost).
 - Each guest sees **when their song plays** ("in 4:12"), and their own songs are highlighted.
 
 ## What I cut and why
@@ -49,7 +56,8 @@ What I think actually goes wrong at a 30-person party, and what I did about it:
 - **Websockets.** Everything a phone sends is a normal POST; only the server pushes, so SSE is simpler and works through the Vite proxy.
 - **A database.** One process and one JSON file is right for one party. Multiple rooms or hosting it would mean Redis/Postgres and a pub/sub.
 - **Reordering by votes (upvote to move up).** It fights fairness: popular friends would always win. Likes are just for feedback.
-- **Multi-room / party codes.** One server = one party.
+- **Host handoff / co-hosts.** If the host's phone dies, the host token is in that browser only. Next step would be a co-host role.
+- **CRDTs / multi-writer sync.** One authoritative writer per party is simpler and correct at this scale; the client is optimistic only for drags.
 - **Real audio.** The brief says a timer is fine.
 
 ## Assumptions I made
@@ -64,7 +72,7 @@ What I think actually goes wrong at a 30-person party, and what I did about it:
 - A full-screen **TV view** (now playing + up next + QR) for a screen on the wall.
 - **Vibe controls** for the host (energy curve over the night) feeding autopilot and nudging order.
 - Let guests **reorder their own** waiting songs.
-- Rooms with party codes, hosted, with real persistence.
+- Host it: per-party actor (Durable Object or a Redis stream consumer) behind the same QueueService contract, Postgres for history.
 - Smarter skip threshold based on people active recently rather than connected.
 - Playwright tests for the phone flow, plus the existing unit tests and simulation in CI.
 
@@ -72,7 +80,7 @@ What I think actually goes wrong at a 30-person party, and what I did about it:
 
 ```
 npm install
-npm run dev                 # prints the host link
+npm run dev                 # open http://localhost:5173 and start a party
 SPEED=20 npm run dev        # songs play 20x faster for a demo
 npm test                    # fairness / limits unit tests
 npm run simulate            # 30 simulated guests against a running server
