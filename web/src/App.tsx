@@ -21,6 +21,33 @@ const mmss = (s: number) => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
 
+/**
+ * crypto.randomUUID only exists on https or localhost. Phones open the party over plain
+ * http on the LAN (http://192.168.x.x:5173), so build the id from getRandomValues, which works everywhere.
+ */
+const uid = () =>
+  typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+/** Clipboard API is also https-only; fall back to a hidden textarea + execCommand. */
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  }
+}
+
 const tokenKey = (code: string) => `aux:token:${code}`;
 
 /**
@@ -28,7 +55,7 @@ const tokenKey = (code: string) => `aux:token:${code}`;
  * opId and the server returns the first result instead of applying it twice.
  */
 async function api<T = unknown>(path: string, token: string, init?: { method?: string; body?: object }): Promise<T> {
-  const opId = crypto.randomUUID();
+  const opId = uid();
   const send = () =>
     fetch(path, {
       method: init?.method ?? (init?.body ? 'POST' : 'GET'),
@@ -555,11 +582,8 @@ function ShareSheet({ code, name, onClose }: { code: string; name: string; onClo
           <button
             className="primary"
             onClick={async () => {
-              if (navigator.share) await navigator.share({ title: name, url }).catch(() => {});
-              else {
-                await navigator.clipboard.writeText(url);
-                setCopied(true);
-              }
+              if (typeof navigator.share === 'function') await navigator.share({ title: name, url }).catch(() => {});
+              else setCopied(await copyText(url));
             }}
           >
             {copied ? 'Copied' : 'Copy link'}
