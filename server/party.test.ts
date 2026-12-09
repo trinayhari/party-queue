@@ -1,45 +1,79 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-
-process.env.PARTY_STATE = join(tmpdir(), `party-test-${process.pid}.json`);
-const { Party } = await import('./party.js');
+import { Party, type Guest } from './party.js';
+import { QueueService } from './queue-service.js';
+import { catalog } from './catalog.js';
 
 const fresh = () => {
-  const p = new Party();
-  p.s = { guests: {}, queue: [], playing: null, history: [], clean: false, autopilot: false };
-  return p;
+  const { party, host } = Party.create('Test', 'Host');
+  party.s.autopilot = false;
+  return { p: party, host };
 };
-const add = (p: InstanceType<typeof Party>, g: ReturnType<InstanceType<typeof Party>['join']>, id: number) => {
+const add = (p: Party, g: Guest, id: number) => {
   g.lastAddAt = 0; // skip the cooldown in tests
   return p.add(g, id);
 };
+const ids = (p: Party) => p.s.queue.map((q) => q.songId);
 
 test('a newcomer’s first song goes ahead of a heavy user’s second', () => {
-  const p = fresh();
+  const { p } = fresh();
   const hog = p.join('Hog');
   const bea = p.join('Bea');
   add(p, hog, 2);
   add(p, hog, 3);
   add(p, hog, 4);
   add(p, bea, 5);
-  assert.deepEqual(p.orderedQueue().map((q) => q.songId), [2, 5, 3, 4]);
+  assert.deepEqual(ids(p), [2, 5, 3, 4]);
 });
 
 test('the song playing now counts against its owner', () => {
-  const p = fresh();
+  const { p } = fresh();
   const hog = p.join('Hog');
   const bea = p.join('Bea');
   add(p, hog, 2);
-  p.next(false); // hog's song starts
+  p.next(false);
   add(p, hog, 3);
   add(p, bea, 5);
-  assert.deepEqual(p.orderedQueue().map((q) => q.songId), [5, 3]);
+  assert.deepEqual(ids(p), [5, 3]);
+});
+
+test('host can drag any song anywhere', () => {
+  const { p, host } = fresh();
+  const a = p.join('A');
+  const b = p.join('B');
+  const x = add(p, a, 2);
+  add(p, b, 3);
+  const z = add(p, a, 4);
+  p.move(z.id, null, host); // to the top
+  assert.deepEqual(ids(p), [4, 2, 3]);
+  p.move(z.id, x.id, host); // after song 2
+  assert.deepEqual(ids(p), [2, 4, 3]);
+});
+
+test('a guest can only reorder their own songs, within their own spots', () => {
+  const { p } = fresh();
+  const a = p.join('A');
+  const b = p.join('B');
+  add(p, a, 2);
+  const bSong = add(p, b, 3);
+  const a2 = add(p, a, 4);
+  // queue: A:2, B:3, A:4 → A drags 4 to the top: their songs swap, B keeps spot 2
+  p.move(a2.id, null, a);
+  assert.deepEqual(ids(p), [4, 3, 2]);
+  assert.throws(() => p.move(bSong.id, null, a), /your own songs/);
+});
+
+test('moves are anchored, so a stale anchor is refused rather than misplaced', () => {
+  const { p, host } = fresh();
+  const a = p.join('A');
+  const x = add(p, a, 2);
+  const y = add(p, a, 3);
+  p.remove(x.id, host);
+  assert.throws(() => p.move(y.id, x.id, host), /changed under you/);
 });
 
 test('caps waiting songs, refuses duplicates across versions, long tracks and skits', () => {
-  const p = fresh();
+  const { p } = fresh();
   const a = p.join('A');
   const b = p.join('B');
   add(p, a, 2);
@@ -47,28 +81,46 @@ test('caps waiting songs, refuses duplicates across versions, long tracks and sk
   add(p, a, 4);
   assert.throws(() => add(p, a, 5), /3 songs waiting/);
   add(p, b, 1); // Mama’s Casserole (Radio Edit)
-  assert.throws(() => add(p, b, 571), /already queued/); // Mama’s Casserole, album version
+  assert.throws(() => add(p, b, 571), /already queued/); // album version
   assert.throws(() => add(p, b, 218), /minutes long/);
   assert.throws(() => add(p, b, 44), /interlude/);
 });
 
-test('clean mode refuses explicit songs', async () => {
-  const { catalog } = await import('./catalog.js');
-  const p = fresh();
+test('clean mode refuses explicit songs', () => {
+  const { p } = fresh();
   const a = p.join('A');
   p.setClean(true);
   const e = catalog.find((s) => s.explicit && !s.filler && !s.tooLong)!;
   assert.throws(() => add(p, a, e.id), /clean mode/);
 });
 
+test('service: 30 simultaneous adds all land, retries are not double-applied, versions are gapless', async () => {
+  const svc = new QueueService(false);
+  const { code } = svc.createParty('P', 'Host');
+  const party = svc.party(code);
+  const guests = Array.from({ length: 30 }, (_, i) => svc.exec(code, 'join', null, null, (p) => p.join(`G${i}`)));
+  const songs = catalog.filter((s) => !s.filler && !s.tooLong && !/live|remaster|radio edit|extended/i.test(s.title));
+  const unique = [...new Map(songs.map((s) => [s.workKey, s])).values()];
+  const v0 = party.s.version;
+  // Every phone fires at once, and every phone retries its request once (same opId).
+  const reqs = guests.flatMap((g, i) => {
+    const opId = `op-${i}`;
+    const send = () => Promise.resolve().then(() => svc.exec(code, 'add', opId, g, (p) => p.add(g, unique[i].id)));
+    return [send(), send()];
+  });
+  const results = await Promise.all(reqs);
+  assert.equal(party.s.queue.length, 30, 'every add landed exactly once');
+  assert.equal(new Set(results.map((r) => r.id)).size, 30, 'a retry returns the original result');
+  assert.equal(party.s.version, v0 + 30, 'one version per committed change');
+});
+
 test('skip needs 40% of the room, at least 2', () => {
-  const p = fresh();
+  const { p } = fresh();
   const guests = Array.from({ length: 10 }, (_, i) => p.join(`G${i}`));
-  guests.forEach((g) => p.connect(g.id));
   add(p, guests[0], 2);
   p.next(false);
-  for (let i = 1; i <= 3; i++) p.vote(guests[i], 'skip');
+  for (let i = 1; i <= 3; i++) p.vote(guests[i], 'skip', 10);
   assert.equal(p.s.playing?.item.songId, 2);
-  p.vote(guests[4], 'skip');
+  p.vote(guests[4], 'skip', 10);
   assert.equal(p.s.playing, null);
 });

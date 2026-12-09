@@ -3,20 +3,28 @@ import { serve } from '@hono/node-server';
 import { Hono, type Context } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { search } from './catalog.js';
-import { HttpError, Party } from './party.js';
+import { HttpError, type Guest } from './party.js';
+import { QueueService } from './queue-service.js';
 
-const party = new Party();
+const svc = new QueueService();
 const app = new Hono();
 
-const guestOf = (c: Context) => party.guestByToken(c.req.header('x-guest-token') ?? c.req.query('t'));
-const hostOf = (c: Context) => party.isHost(c.req.header('x-host-token') ?? c.req.query('h'));
-const needGuest = (c: Context) => {
-  const g = guestOf(c);
+const tokenOf = (c: Context) => c.req.header('x-guest-token') ?? c.req.query('t');
+const code = (c: Context) => c.req.param('code')!.toUpperCase();
+const needGuest = (c: Context): Guest => {
+  const g = svc.guest(code(c), tokenOf(c));
   if (!g) throw new HttpError(401, 'Join the party first.');
   return g;
 };
-const needHost = (c: Context) => {
-  if (!hostOf(c)) throw new HttpError(403, 'Host only.');
+const needHost = (c: Context): Guest => {
+  const g = needGuest(c);
+  if (g.role !== 'host') throw new HttpError(403, 'Only the host can do that.');
+  return g;
+};
+/** Body plus the op id phones send so a retried request isn't applied twice. */
+const body = async <T,>(c: Context) => {
+  const b = (await c.req.json().catch(() => ({}))) as T & { opId?: string };
+  return { ...b, opId: typeof b.opId === 'string' ? b.opId.slice(0, 64) : null };
 };
 
 app.onError((err, c) => {
@@ -25,83 +33,111 @@ app.onError((err, c) => {
   return c.json({ error: 'Something broke on our side.' }, 500);
 });
 
-app.get('/api/songs', (c) => {
-  const clean = party.s.clean;
-  const songs = search(c.req.query('q') ?? '').map((s) => ({
-    ...s,
-    blocked: clean && s.explicit,
-  }));
-  return c.json({ songs });
+const lan = Object.values(networkInterfaces())
+  .flat()
+  .find((i) => i && i.family === 'IPv4' && !i.internal)?.address;
+// The host usually opens the app on localhost; share links have to point phones at the LAN address.
+app.get('/api/info', (c) => c.json({ lanHost: lan ?? null }));
+
+// ---- parties ----
+app.post('/api/parties', async (c) => {
+  const { partyName, name } = await body<{ partyName?: string; name?: string }>(c);
+  return c.json(svc.createParty(String(partyName ?? ''), String(name ?? '')));
 });
 
-app.post('/api/join', async (c) => {
-  const { name } = await c.req.json<{ name?: string }>();
-  const g = party.join(String(name ?? ''));
+app.get('/api/p/:code', (c) => {
+  const p = svc.party(code(c));
+  return c.json({ code: p.s.code, name: p.s.name });
+});
+
+app.post('/api/p/:code/join', async (c) => {
+  const { name, opId } = await body<{ name?: string }>(c);
+  const g = svc.exec(code(c), 'join', opId, null, (p) => p.join(String(name ?? '')));
   return c.json({ token: g.token, id: g.id, name: g.name });
 });
 
-app.post('/api/queue', async (c) => {
-  const g = needGuest(c);
-  const { songId } = await c.req.json<{ songId: number }>();
-  return c.json(party.add(g, Number(songId)));
+app.get('/api/p/:code/songs', (c) => {
+  const clean = svc.party(code(c)).s.clean;
+  return c.json({ songs: search(c.req.query('q') ?? '').map((s) => ({ ...s, blocked: clean && s.explicit })) });
 });
 
-app.delete('/api/queue/:id', (c) => {
-  party.remove(c.req.param('id'), { guest: guestOf(c), host: hostOf(c) });
+// ---- queue ----
+app.post('/api/p/:code/queue', async (c) => {
+  const g = needGuest(c);
+  const { songId, opId } = await body<{ songId: number }>(c);
+  return c.json(svc.exec(code(c), 'add', opId, g, (p) => p.add(g, Number(songId))));
+});
+
+app.delete('/api/p/:code/queue/:id', async (c) => {
+  const g = needGuest(c);
+  const { opId } = await body(c);
+  svc.exec(code(c), 'remove', opId, g, (p) => p.remove(c.req.param('id'), g));
   return c.json({ ok: true });
 });
 
-app.post('/api/vote', async (c) => {
+app.post('/api/p/:code/queue/:id/move', async (c) => {
   const g = needGuest(c);
-  const { kind } = await c.req.json<{ kind: 'skip' | 'like' }>();
+  const { afterId, opId } = await body<{ afterId: string | null }>(c);
+  svc.exec(code(c), 'move', opId, g, (p) => p.move(c.req.param('id'), afterId ?? null, g));
+  return c.json({ ok: true });
+});
+
+app.post('/api/p/:code/vote', async (c) => {
+  const g = needGuest(c);
+  const { kind, opId } = await body<{ kind: 'skip' | 'like' }>(c);
   if (kind !== 'skip' && kind !== 'like') throw new HttpError(400, 'Unknown vote.');
-  party.vote(g, kind);
+  const online = svc.onlineIds(code(c)).size;
+  svc.exec(code(c), 'vote', opId, g, (p) => p.vote(g, kind, online));
   return c.json({ ok: true });
 });
 
 // ---- host ----
-app.post('/api/host/skip', (c) => (needHost(c), party.next(true), c.json({ ok: true })));
-app.post('/api/host/pause', async (c) => {
-  needHost(c);
-  const { paused } = await c.req.json<{ paused: boolean }>();
-  party.setPaused(!!paused);
+app.post('/api/p/:code/host/skip', async (c) => {
+  const g = needHost(c);
+  svc.exec(code(c), 'skip', (await body(c)).opId, g, (p) => p.next(true));
   return c.json({ ok: true });
 });
-app.post('/api/host/pin/:id', (c) => (needHost(c), party.pin(c.req.param('id')), c.json({ ok: true })));
-app.post('/api/host/clean', async (c) => {
-  needHost(c);
-  party.setClean(!!(await c.req.json<{ on: boolean }>()).on);
+app.post('/api/p/:code/host/pause', async (c) => {
+  const g = needHost(c);
+  const { paused, opId } = await body<{ paused: boolean }>(c);
+  svc.exec(code(c), 'pause', opId, g, (p) => p.setPaused(!!paused));
   return c.json({ ok: true });
 });
-app.post('/api/host/autopilot', async (c) => {
-  needHost(c);
-  party.setAutopilot(!!(await c.req.json<{ on: boolean }>()).on);
+app.post('/api/p/:code/host/clean', async (c) => {
+  const g = needHost(c);
+  const { on, opId } = await body<{ on: boolean }>(c);
+  svc.exec(code(c), 'clean', opId, g, (p) => p.setClean(!!on));
   return c.json({ ok: true });
 });
-app.post('/api/host/block/:guestId', async (c) => {
-  needHost(c);
-  party.setBlocked(c.req.param('guestId'), !!(await c.req.json<{ blocked: boolean }>()).blocked);
+app.post('/api/p/:code/host/autopilot', async (c) => {
+  const g = needHost(c);
+  const { on, opId } = await body<{ on: boolean }>(c);
+  svc.exec(code(c), 'autopilot', opId, g, (p) => p.setAutopilot(!!on));
+  return c.json({ ok: true });
+});
+app.post('/api/p/:code/host/block/:guestId', async (c) => {
+  const g = needHost(c);
+  const { blocked, opId } = await body<{ blocked: boolean }>(c);
+  svc.exec(code(c), 'block', opId, g, (p) => p.setBlocked(c.req.param('guestId'), !!blocked));
   return c.json({ ok: true });
 });
 
-// ---- live updates: one SSE stream per phone, a fresh snapshot on every change ----
-app.get('/api/events', (c) => {
-  const guest = guestOf(c);
-  const host = hostOf(c);
+// ---- live updates: one SSE stream per phone; a fresh snapshot after every commit ----
+app.get('/api/p/:code/events', (c) => {
+  const k = code(c);
+  const party = svc.party(k);
+  const guest = party.guestByToken(tokenOf(c));
   return streamSSE(c, async (stream) => {
     let dirty = true;
-    const unsub = party.subscribe(() => (dirty = true));
-    const disconnect = party.connect(guest?.id ?? null);
-    stream.onAbort(() => {
-      unsub();
-      disconnect();
-    });
-    let lastBeat = 0;
+    const unsub = svc.subscribe(k, guest?.id ?? null, () => (dirty = true));
+    stream.onAbort(unsub);
+    let lastBeat = Date.now();
     while (!stream.aborted) {
-      // Coalesce bursts of changes (30 people mashing add) into at most ~5 pushes a second.
+      // Coalesce bursts (30 people mashing add) into at most ~5 pushes a second, always the latest.
       if (dirty) {
         dirty = false;
-        await stream.writeSSE({ event: 'state', data: JSON.stringify(party.snapshot({ guest: party.guestByToken(guest?.token), host })) });
+        const snap = party.snapshot(guest ? party.s.guests[guest.id] : null, svc.onlineIds(k));
+        await stream.writeSSE({ event: 'state', id: String(snap.version), data: JSON.stringify(snap) });
       } else if (Date.now() - lastBeat > 10000) {
         lastBeat = Date.now();
         await stream.writeSSE({ event: 'ping', data: '' });
@@ -111,15 +147,8 @@ app.get('/api/events', (c) => {
   });
 });
 
-const lan = Object.values(networkInterfaces())
-  .flat()
-  .find((i) => i && i.family === 'IPv4' && !i.internal)?.address;
-
-// The host usually opens the app on localhost; the QR code has to point phones at the LAN address.
-app.get('/api/info', (c) => c.json({ lanHost: lan ?? null }));
-
 const port = Number(process.env.PORT ?? 4000);
 serve({ fetch: app.fetch, port }, () => {
   console.log(`api listening on :${port}`);
-  console.log(`host link: http://${lan ?? 'localhost'}:5173/?host=${party.hostToken}`);
+  console.log(`open http://localhost:5173 to start a party (phones: http://${lan ?? 'localhost'}:5173)`);
 });

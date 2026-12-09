@@ -4,14 +4,20 @@
  *
  *   npm run simulate            (server must be running: npm run dev)
  */
-const API = process.env.API ?? 'http://localhost:4000/api';
+const ROOT = process.env.API ?? 'http://localhost:4000/api';
 const N = Number(process.env.GUESTS ?? 30);
+// Start a fresh party (or use CODE=XXXXXX to fill one you have open in the browser).
+const CODE =
+  process.env.CODE ??
+  ((await (await fetch(`${ROOT}/parties`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ partyName: 'Simulated party', name: 'Sim host' }) })).json()) as { code: string }).code;
+const API = `${ROOT}/p/${CODE}`;
+console.log(`Party ${CODE}: open http://localhost:5173/p/${CODE} to watch`);
 
-const post = async (path: string, body: unknown, token = '') => {
+const post = async (path: string, body: object, token = '') => {
   const r = await fetch(API + path, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-guest-token': token },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ ...body, opId: crypto.randomUUID() }),
   });
   return { ok: r.ok, data: await r.json() };
 };
@@ -67,7 +73,7 @@ await new Promise((r) => setTimeout(r, 1000));
 const state = await new Promise<{ upNext: { by: string }[] }>((resolve) => {
   fetch(`${API}/events`).then(async (r) => {
     const text = new TextDecoder().decode((await r.body!.getReader().read()).value);
-    resolve(JSON.parse(text.split('data: ')[1]));
+    resolve(JSON.parse(text.split('data: ')[1].split('\n')[0]));
   });
 });
 const flooderPositions = state.upNext.map((x, i) => (x.by === 'Flooder' ? i + 1 : 0)).filter(Boolean);
