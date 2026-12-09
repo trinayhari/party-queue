@@ -1,0 +1,52 @@
+title "aux: shared party queue"
+direction right
+spacing 1.1
+
+group clients "Phones and browsers" [color: amber] {
+  host: Host [shape: person, sublabel: "created the party"]
+  guests: Guests x30 [shape: person, sublabel: "joined via /p/CODE link"]
+}
+
+group web "Web app (Vite + React)" [color: sky] {
+  ui: Party page [icon: logos:react, sublabel: "Now playing, Up next, Add, People"]
+  drag: Drag to reorder [icon: lucide:grip-vertical, sublabel: "optimistic, X after Y"]
+  live: Live state hook [icon: lucide:radio, sublabel: "SSE + reconnect + version check"]
+}
+
+group api "API server (Node + Hono)" [color: blue] {
+  rest: REST commands [icon: lucide:send, sublabel: "add, move, remove, vote, host/*"]
+  sse: SSE /events [icon: lucide:radio-tower, sublabel: "one stream per phone"]
+  search: Catalog search [icon: lucide:search, sublabel: "accent-safe, versions collapsed"]
+  group svc "QueueService (single writer per party)" [color: purple] {
+    dedupe: opId check [shape: diamond]
+    rules: Party rules [sublabel: "fair insert, caps, dedupe, permissions"]
+    commit: Commit [sublabel: "version++"]
+    publish: Publish [sublabel: "mark streams dirty"]
+    clock: Player clock [icon: lucide:timer, sublabel: "250 ms tick"]
+  }
+}
+
+group storage "Disk" [color: green] {
+  snap: CODE.json [shape: cylinder, sublabel: "atomic snapshot"]
+  oplog: CODE.log [shape: document, sublabel: "append-only op log"]
+  catalog: catalog.json [shape: cylinder, sublabel: "600 songs"]
+}
+
+host -> ui
+guests -> ui
+ui -> drag
+drag -> rest: move
+ui -> rest: "add / vote (opId)"
+ui -> search
+search -> catalog
+rest -> dedupe: exec
+dedupe -> rules: new
+dedupe ..> rest: "seen: first result"
+clock -> rules: tick
+rules -> commit
+commit -> snap
+commit -> oplog
+commit -> publish
+publish -> sse: "latest, ≤5/s"
+sse -> live: "versioned snapshot"
+live -> ui

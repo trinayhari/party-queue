@@ -12,6 +12,7 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "simulate": "tsx scripts/simulate.ts",
+    "e2e": "tsx scripts/e2e.ts",
     "test": "tsx --test server/*.test.ts"
   },
   "dependencies": {

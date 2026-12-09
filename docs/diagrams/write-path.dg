@@ -1,0 +1,29 @@
+title "One write through QueueService"
+direction down
+
+phone: Phone taps Add [shape: person]
+send: "POST /queue {songId, opId}"
+seen: opId seen before? [shape: diamond, color: amber]
+cached: Return first result [color: green, sublabel: "retry never double-adds"]
+auth: Token valid for this party? [shape: diamond, color: amber]
+deny: 401 / 403 [color: red]
+check: Allowed? [shape: diamond, color: amber, sublabel: "cap 3, cooldown, dupes, clean mode"]
+refuse: 409 / 429 with a reason [color: red]
+insert: Insert at fair spot [color: purple, sublabel: "by airtime; below host picks"]
+version: version++ [color: purple]
+persist: Append op log + replace snapshot [shape: cylinder, color: purple, sublabel: "before the reply"]
+reply: 200 Added [color: green]
+push: Every phone gets the new snapshot [color: blue, sublabel: "SSE, older versions ignored"]
+note1: "Node runs this block with no await inside, so two adds can't interleave" [shape: note]
+
+phone -> send -> auth
+auth -> deny: no
+auth -> seen: yes
+seen -> cached: yes
+seen -> check: no
+check -> refuse: no
+check -> insert: yes
+insert -> version -> persist
+persist -> reply
+persist -> push
+note1 .. insert
